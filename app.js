@@ -176,6 +176,23 @@ function getDateKey(d) {
     return `${y}-${m}-${day}`;
 }
 
+// Does a report hold ANY real content (a task or a photo on any unit)? Used to
+// avoid rolling an EMPTY today over a real yesterday, which would destroy it.
+function hasReportContent(report) {
+    if (!report) return false;
+    for (const contractor of Object.keys(report)) {
+        const cdata = report[contractor];
+        if (!cdata) continue;
+        for (const unit of Object.keys(cdata)) {
+            const u = cdata[unit];
+            if (!u) continue;
+            if ((Array.isArray(u.tasks) && u.tasks.length > 0) ||
+                (Array.isArray(u.photos) && u.photos.length > 0)) return true;
+        }
+    }
+    return false;
+}
+
 function stripPhotos(data) {
     const copy = {};
     if (!data) return copy;
@@ -1679,8 +1696,15 @@ async function loadLocalData() {
             overtimeData = result.overtime || {};
             currentReportDate = todayRec.date;
         } else if (todayRec && todayRec.date && todayRec.date !== todayKey) {
-            // Day rolled over — promote today's text to yesterday, drop photos, start fresh today
-            yesterdayReport = { date: todayRec.date, data: stripPhotos(todayRec.data) };
+            // Day rolled over — promote today's text to yesterday, drop photos,
+            // start fresh today. BUT only overwrite yesterday when today actually
+            // has content; rolling an EMPTY today over a real yesterday would
+            // destroy it (this was a data-loss bug). Empty today → keep yesterday.
+            if (hasReportContent(todayRec.data)) {
+                yesterdayReport = { date: todayRec.date, data: stripPhotos(todayRec.data) };
+            } else {
+                yesterdayReport = yRec;
+            }
             currentReport = {};
             overtimeData = {};
             currentReportDate = todayKey;
@@ -1800,7 +1824,11 @@ async function maybeRolloverForNewDay() {
         if (selectedUnit) return;                     // don't disrupt an open editor; retry next time
         // Midnight passed while the app was alive → promote today's report to
         // yesterday (text only) and start a fresh today, mirroring loadLocalData.
-        yesterdayReport = { date: currentReportDate, data: stripPhotos(currentReport) };
+        // Only overwrite yesterday when today has content — an empty today must
+        // NOT clobber a real yesterday report (that was destroying data).
+        if (hasReportContent(currentReport)) {
+            yesterdayReport = { date: currentReportDate, data: stripPhotos(currentReport) };
+        }
         currentReport = {};
         overtimeData = {};
         currentReportDate = todayKey;
@@ -2387,54 +2415,41 @@ function chunkUnitsForShare(contractor, unitBreakdown) {
         }
 
         // Group has photos → emit one share per MAX_FILES_PER_SHARE-sized
-        // sub-chunk. Each sub-chunk's text shows the tasks for ONLY the
-        // units whose photos appear in that chunk for the first time,
-        // honoring the user's rule:
-        //   "On the first occurrence, include the tasks; on the second you
-        //    don't need to repeat them — but if the next unit's photos appear,
-        //    do write that unit's tasks."
-        // Tasks-only units (no photos) are flushed into the first chunk.
+        // sub-chunk. Each unit's tasks are shown ONCE, in the first sub-chunk
+        // where its photos appear (tasks-only units in the first sub-chunk), and
+        // the task blocks are emitted in the configured PLAN order (Unit1, Unit8,
+        // …) — NOT photo order and NOT "tasks-only first" — so the text always
+        // reads in the same order the units are listed, whether or not a unit has
+        // a photo.
         const totalParts = Math.ceil(items.length / MAX_FILES_PER_SHARE);
         const tasksShown = new Set();
+        const tasksOnlySet = new Set(tasksOnlyUnits.map(u => u.unit));
 
         for (let partIdx = 0; partIdx < totalParts; partIdx++) {
             const start = partIdx * MAX_FILES_PER_SHARE;
             const end = Math.min(start + MAX_FILES_PER_SHARE, items.length);
             const partItems = items.slice(start, end);
+            const unitsWithPhotosHere = new Set(partItems.map(it => it.unit));
 
-            // Walk this chunk's photos in order; collect units in first-
-            // appearance order across the whole share, marking them shown
-            // so later chunks don't duplicate their tasks.
-            const newUnits = []; // [{ unit, taskText }] for units first seen here
-            const seenInPart = new Set();
-            for (const it of partItems) {
-                if (seenInPart.has(it.unit)) continue;
-                seenInPart.add(it.unit);
-                if (!tasksShown.has(it.unit)) {
-                    newUnits.push({ unit: it.unit, taskText: it.taskText });
-                    tasksShown.add(it.unit);
-                }
-            }
-
-            // Collect each unit's text as its own block so we can join
-            // them with a blank line between (mirrors Copy Text format).
+            // Walk the units in PLAN order and include each one's task block if it
+            // belongs in this chunk (its photos first appear here, or — for a
+            // tasks-only unit — in the first chunk). This keeps the text order
+            // identical to the configured unit order.
             const unitBlocks = [];
-            if (partIdx === 0) {
-                // Carry tasks-only units' tasks in the very first sub-chunk
-                // so they don't get dropped.
-                for (const u of tasksOnlyUnits) {
-                    unitBlocks.push(u.taskText.trimEnd());
-                    tasksShown.add(u.unit);
-                }
-            }
-            for (const u of newUnits) {
-                if (u.taskText) {
-                    unitBlocks.push(u.taskText.trimEnd());
+            for (const name of unitNames) {
+                if (tasksShown.has(name)) continue;
+                const ub = unitMap.get(name);
+                if (!ub) continue;
+                const photosFirstHere = unitsWithPhotosHere.has(name);
+                const isTasksOnly = tasksOnlySet.has(name);
+                if (!(photosFirstHere || (partIdx === 0 && isTasksOnly))) continue;
+                tasksShown.add(name);
+                if (ub.taskText) {
+                    unitBlocks.push(ub.taskText.trimEnd());
                 } else {
-                    // No tasks for this unit, but its photos are here for the
-                    // first time → at least show the unit name so the
+                    // Photos but no tasks → at least show the unit name so the
                     // recipient knows whose photos these are.
-                    unitBlocks.push(`${u.unit}:`);
+                    unitBlocks.push(`${name}:`);
                 }
             }
             const text = unitBlocks.length > 0
