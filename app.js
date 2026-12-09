@@ -500,14 +500,21 @@ function confirmModalSelection() {
         return;
     }
 
-    const selectedArray = Array.from(pendingOptions);
+    // List the selections in the order the buttons are shown (GF, 1F, 2F …),
+    // not the order they were tapped, so "2F then GF" still reads "GF and 2F".
+    const shownOrder = Array.from(document.querySelectorAll("#modal-options .modal-option-btn")).map(b => b.textContent);
+    const selectedArray = Array.from(pendingOptions).sort((a, b) => {
+        const ia = shownOrder.indexOf(a), ib = shownOrder.indexOf(b);
+        return (ia < 0 ? 1e9 : ia) - (ib < 0 ? 1e9 : ib);
+    });
     const joinedSelection = formatList(selectedArray);
 
-
-
     if (pendingTaskCategory === 'wall_tile_targets') {
-        if (pendingOptions.has("Facade")) {
-            addTaskDirect("Wall tile for Facade");
+        // "Facade" is added directly. If "Wall tile installation" was ALSO
+        // selected, continue to its floor step instead of closing — previously
+        // choosing both silently dropped "Wall tile installation".
+        if (pendingOptions.has("Facade")) addTaskDirect("Wall tile for Facade");
+        if (!pendingOptions.has("Wall tile installation")) {
             closeModal();
             return;
         }
@@ -668,7 +675,7 @@ function confirmModalSelection() {
         // Most repair options use the "Repairing X" prefix, but a few have
         // their own canonical wording (e.g. "Switch / light position repair").
         // Split them out so each selection gets the right phrasing.
-        const all = Array.from(pendingOptions);
+        const all = selectedArray;
         const switchLight = all.includes('Switch / light position');
         const others = all.filter(t => t !== 'Switch / light position');
         if (switchLight) addTaskDirect('Switch / light position repair');
@@ -1980,7 +1987,11 @@ async function renderAllReports() {
     const myUrls = [];
     const cleanupOnAbort = () => {};
 
-    const activeContractors = priorityContractorSort(Object.keys(currentReport));
+    // Only contractors that actually have a task or photo get a report card.
+    // (Opening a unit and closing it with nothing in it leaves an empty entry,
+    // which used to render a blank card whose Share button sent just the name.)
+    const activeContractors = priorityContractorSort(
+        Object.keys(currentReport).filter(c => hasReportContent({ [c]: currentReport[c] })));
 
     if (activeContractors.length === 0) {
         container.innerHTML = `<p style="text-align:center; color:#6b7280; margin-top:20px;">No reports yet.</p>`;
@@ -2764,6 +2775,8 @@ function openWaImport() {
     document.getElementById("wa-import-text").value = "";
     document.getElementById("wa-import-preview").innerHTML = "";
     document.getElementById("wa-import-add").classList.add("hidden");
+    const ocrStatus = document.getElementById("wa-ocr-status");
+    if (ocrStatus) { ocrStatus.textContent = ""; ocrStatus.classList.add("hidden"); }
     _waParsed = null;
     document.getElementById("wa-import-modal").classList.remove("hidden");
 }
@@ -2861,7 +2874,14 @@ const WA_CORRECTIONS = [
     [/\buntuk\b/gi, "for"],
     [/\bdan\b/gi, "and"],
     // --- Spelling / wording ---
+    // Words OCR tends to glue together.
+    [/\brepairingwall\b/gi, "repairing wall"],
+    [/\bwalltiles?\b/gi, "wall tiles"],
+    [/\bfloortiles?\b/gi, "floor tiles"],
+    [/\bsk(?:i)?mcoat(?:ing)?wall\b/gi, "skim coat wall"],
+    [/\bsk(?:i)?mcoat(?:ing)?\b/gi, "skim coat"],
     [/\bskim[\s-]?coating\b/gi, "skim coat"],
+    [/\bslo+pe\b/gi, "slope"],
     [/\b(?:ci+l+ing|cel+ing|cie+ling|ceil+ling|ceilling)\b/gi, "ceiling"],
     [/\bdraying\b/gi, "drying"],
     [/\bgroun?t(h)?ing\b/gi, "grouting"],
@@ -2984,4 +3004,238 @@ async function applyWaImport() {
     closeWaImport();
     renderAllReports();
     alert(`${added} task(s) added.`);
+}
+
+// =============================================================
+// TABLE IMAGE OCR — read a contractor's schedule table from an image
+// (rows = units, columns = floors) entirely in the browser, no API key.
+// Pipeline: detect the table's grid lines → crop each cell → boost contrast
+// (which also erases light-gray watermarks such as "Page 1") → OCR each cell
+// with Tesseract.js → convert to the "Unit X / - task" text that the existing
+// Paste-from-WA preview already understands (typo fixes, GF/1F, editing).
+// =============================================================
+const TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
+let _ocrWorker = null;
+
+function _loadScript(src) {
+    return new Promise((resolve, reject) => {
+        const s = document.createElement("script");
+        s.src = src;
+        s.onload = resolve;
+        s.onerror = () => reject(new Error("Could not load the text reader (check the internet connection)."));
+        document.head.appendChild(s);
+    });
+}
+
+async function _getOcrWorker() {
+    if (!window.Tesseract) await _loadScript(TESSERACT_URL);
+    if (!_ocrWorker) _ocrWorker = await Tesseract.createWorker("eng");
+    return _ocrWorker;
+}
+
+function _loadImageFile(file) {
+    return new Promise((resolve, reject) => {
+        const url = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+        img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("Could not open the image.")); };
+        img.src = url;
+    });
+}
+
+// Positions where a dark-pixel profile exceeds `minRatio`, merged into line centres.
+function _profileLines(profile, minRatio) {
+    const lines = [];
+    let start = -1;
+    for (let i = 0; i <= profile.length; i++) {
+        const on = i < profile.length && profile[i] > minRatio;
+        if (on && start < 0) start = i;
+        if (!on && start >= 0) { lines.push(Math.round((start + i - 1) / 2)); start = -1; }
+    }
+    return lines;
+}
+
+// Find horizontal / vertical grid lines (long runs of dark pixels).
+function detectTableGrid(img) {
+    const W = img.naturalWidth, H = img.naturalHeight;
+    const c = document.createElement("canvas");
+    c.width = W; c.height = H;
+    const g = c.getContext("2d");
+    g.drawImage(img, 0, 0);
+    const d = g.getImageData(0, 0, W, H).data;
+    const rows = new Float32Array(H), cols = new Float32Array(W);
+    for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+            const i = (y * W + x) * 4;
+            if (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2] < 150) { rows[y]++; cols[x]++; }
+        }
+    }
+    for (let y = 0; y < H; y++) rows[y] /= W;
+    for (let x = 0; x < W; x++) cols[x] /= H;
+    const tidy = (lines, size) => {
+        if (!lines.length || lines[0] > 12) lines.unshift(0);
+        if (size - 1 - lines[lines.length - 1] > 12) lines.push(size - 1); // table cut off at the edge
+        return lines.filter((v, i) => i === 0 || v - lines[i - 1] >= 12);  // drop slivers
+    };
+    return { h: tidy(_profileLines(rows, 0.5), H), v: tidy(_profileLines(cols, 0.4), W), W, H };
+}
+
+// Crop a cell (inset past its borders), upscale, and stretch contrast so dark
+// text goes black while light-gray watermarks go white.
+function _ocrCell(img, x0, y0, x1, y1, scale) {
+    const pad = 3;
+    const sw = Math.max(1, x1 - x0 - 2 * pad), sh = Math.max(1, y1 - y0 - 2 * pad);
+    const c = document.createElement("canvas");
+    c.width = sw * scale; c.height = sh * scale;
+    const g = c.getContext("2d");
+    g.imageSmoothingEnabled = true;
+    g.imageSmoothingQuality = "high";
+    g.drawImage(img, x0 + pad, y0 + pad, sw, sh, 0, 0, c.width, c.height);
+    const id = g.getImageData(0, 0, c.width, c.height), d = id.data;
+    let dark = 0;
+    for (let i = 0; i < d.length; i += 4) {
+        const L = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        const v = L <= 70 ? 0 : L >= 175 ? 255 : (L - 70) / 105 * 255;
+        if (v < 128) dark++;
+        d[i] = d[i + 1] = d[i + 2] = v;
+    }
+    g.putImageData(id, 0, 0);
+    return { canvas: c, dark };
+}
+
+// Read the table → { date, rows: [{ unit, cells: [{ col, text }] }] }.
+async function readTableImage(img, onStatus) {
+    const { h, v, W } = detectTableGrid(img);
+    if (h.length < 3 || v.length < 3) throw new Error("Could not find a table in this image.");
+    const scale = W < 1000 ? 5 : W < 2200 ? 4 : 2;
+    onStatus("Loading text reader…");
+    const w = await _getOcrWorker();
+    const read = async (x0, y0, x1, y1) => (await w.recognize(_ocrCell(img, x0, y0, x1, y1, scale).canvas)).data.text.trim();
+
+    // Single-line mode for labels: first column of every band, then the header row.
+    await w.setParameters({ tessedit_pageseg_mode: "7" });
+    onStatus("Finding the header row…");
+    let headerBand = -1, date = "";
+    for (let b = 0; b < h.length - 1 && headerBand < 0; b++) {
+        const label = await read(v[0], h[b], v[1], h[b + 1]);
+        if (/unit/i.test(label)) headerBand = b;
+        else if (/date/i.test(label)) date = await read(v[1], h[b], v[Math.min(2, v.length - 1)], h[b + 1]);
+    }
+    if (headerBand < 0) throw new Error('Could not find the header row (a first-column cell saying "Unit").');
+    const headers = [];
+    for (let k = 0; k < v.length - 1; k++) headers.push(await read(v[k], h[headerBand], v[k + 1], h[headerBand + 1]));
+
+    const bands = [];
+    for (let b = headerBand + 1; b < h.length - 1; b++) bands.push(b);
+    const units = [];
+    for (const b of bands) units.push(await read(v[0], h[b], v[1], h[b + 1]));
+
+    // Block mode for the cell contents.
+    await w.setParameters({ tessedit_pageseg_mode: "6" });
+    const total = bands.length * (v.length - 2);
+    let done = 0;
+    const rows = [];
+    for (let r = 0; r < bands.length; r++) {
+        const b = bands[r], cells = [];
+        for (let k = 1; k < v.length - 1; k++) {
+            done++;
+            onStatus(`Reading cells… ${done}/${total}`);
+            const cell = _ocrCell(img, v[k], h[b], v[k + 1], h[b + 1], scale);
+            if (cell.dark < 60) continue; // empty cell
+            const text = (await w.recognize(cell.canvas)).data.text.trim();
+            if (text) cells.push({ col: headers[k], text });
+        }
+        rows.push({ unit: units[r], cells });
+    }
+    return { date, rows };
+}
+
+// Column header → floor code (GF/1F/2F/3F/RF), or null for non-floor columns (e.g. Exterior).
+function _floorFromHeader(header) {
+    const s = String(header).trim();
+    if (/^(gf|g\.?f\.?|ground)/i.test(s)) return "GF";
+    const m = s.match(/^(\d+)\s*f/i) || s.match(/^(\d+)(?:st|nd|rd|th)/i);
+    if (m) return parseInt(m[1], 10) + "F";
+    if (/^(roof|rf)/i.test(s)) return "RF";
+    return null;
+}
+
+// Split one cell's OCR text into tasks: a line starting with a bullet begins a
+// task, other lines continue the previous one (wrapped text).
+function _cellTasks(text) {
+    const bullet = /^[\s\-–—•*·"“”'‘’`]+/;
+    const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    const anyBullet = lines.some(l => bullet.test(l));
+    const tasks = [];
+    for (const line of lines) {
+        const body = line.replace(bullet, "").trim();
+        if (!body || /^[-–—.]+$/.test(body)) continue;
+        if (!anyBullet && tasks.length) { tasks[tasks.length - 1] += " " + body; continue; }
+        if (bullet.test(line) || !tasks.length) tasks.push(body);
+        else tasks[tasks.length - 1] += " " + body;
+    }
+    return tasks;
+}
+
+function _joinList(items) {
+    return items.length <= 1 ? items.join("") : items.slice(0, -1).join(", ") + " and " + items[items.length - 1];
+}
+
+// Table rows → the plain-text format parseWaReport() reads. The same task on
+// several floors is merged: "Closing SI Comment on GF, 1F, 2F and 3F".
+function tableToWaText(rows) {
+    const blocks = [];
+    for (const row of rows) {
+        const unit = String(row.unit).replace(/[^0-9a-z]/gi, "").toUpperCase();
+        if (!unit || !row.cells.length) continue;
+        const order = [], byTask = new Map();
+        for (const cell of row.cells) {
+            const floor = _floorFromHeader(cell.col);
+            for (const task of _cellTasks(cell.text)) {
+                const key = task.toLowerCase();
+                if (!byTask.has(key)) { byTask.set(key, { task, floors: [], others: [] }); order.push(key); }
+                const e = byTask.get(key);
+                if (floor) { if (!e.floors.includes(floor)) e.floors.push(floor); }
+                else if (cell.col && !e.others.includes(cell.col)) e.others.push(cell.col);
+            }
+        }
+        const lines = order.map(k => {
+            const e = byTask.get(k);
+            let t = e.task;
+            if (e.floors.length) t += " on " + _joinList(e.floors);
+            if (e.others.length) t += ` (${e.others.join(", ")})`;
+            return "- " + t;
+        });
+        blocks.push(`Unit ${unit}\n${lines.join("\n")}`);
+    }
+    return blocks.join("\n\n");
+}
+
+async function handleTableImage(input) {
+    const file = input.files && input.files[0];
+    input.value = "";
+    if (!file) return;
+    const btn = document.getElementById("wa-ocr-btn");
+    const status = document.getElementById("wa-ocr-status");
+    const setStatus = (msg, isError) => {
+        status.textContent = msg;
+        status.classList.remove("hidden");
+        status.classList.toggle("error", !!isError);
+    };
+    btn.disabled = true;
+    try {
+        setStatus("Opening image…");
+        const img = await _loadImageFile(file);
+        const { date, rows } = await readTableImage(img, setStatus);
+        const text = tableToWaText(rows);
+        if (!text) throw new Error("No tasks were found in the table.");
+        document.getElementById("wa-import-text").value = text;
+        readWaImport();
+        setStatus(`Read ${rows.length} unit row(s)${date ? ` · table date ${date}` : ""}. Check the tasks below, then Add.`);
+    } catch (e) {
+        console.error("Table OCR failed:", e);
+        setStatus(e.message || "Could not read the image.", true);
+    } finally {
+        btn.disabled = false;
+    }
 }

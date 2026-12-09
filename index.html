@@ -14,7 +14,7 @@
     <!-- PWA Manifest -->
     <link rel="manifest" href="manifest.json">
 
-    <link rel="stylesheet" href="style.css?v=9">
+    <link rel="stylesheet" href="style.css?v=10">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap"
         rel="stylesheet">
     <style>
@@ -83,7 +83,7 @@
         <header>
             <h1>CONSTRUCTION LOG</h1>
             <p>One-Tap Daily Reporting</p>
-            <div style="color:#6b7280; font-size:0.7rem; margin-top:4px;">app v91</div>
+            <div style="color:#6b7280; font-size:0.7rem; margin-top:4px;">app v93</div>
         </header>
 
         <!-- Diagnostic block: populated by renderShareDiag() when a share fails. Includes a copy button. -->
@@ -361,7 +361,10 @@
         <div id="wa-import-modal" class="modal hidden">
             <div class="modal-content wa-import-box">
                 <h3 style="font-weight:900; margin-bottom:6px; color:black;">Paste from WhatsApp</h3>
-                <p class="modal-subtitle">Paste the contractor's message, then tap Read.</p>
+                <p class="modal-subtitle">Paste the contractor's message, then tap Read — or read a table image.</p>
+                <button type="button" id="wa-ocr-btn" class="wa-ocr-btn" onclick="document.getElementById('wa-ocr-input').click()">📷 Read table image</button>
+                <input type="file" id="wa-ocr-input" accept="image/*" class="hidden" onchange="handleTableImage(this)">
+                <p id="wa-ocr-status" class="wa-ocr-status hidden" role="status" aria-live="polite"></p>
                 <textarea id="wa-import-text" class="wa-import-text"
                     placeholder="Unit 8&#10;1. Painting wall&#10;2. Cleaning area&#10;&#10;Units 14 &amp; 15&#10;1. Skim coating"></textarea>
                 <button type="button" class="btn-secondary" style="margin:10px 0;" onclick="readWaImport()">Read</button>
@@ -393,7 +396,7 @@
     </div>
 
     <!-- PWA Install Prompt Logic could go here -->
-    <script src="app.js?v=91"></script>
+    <script src="app.js?v=93"></script>
     <script>
         // Register Service Worker if we wanted offline support, but for now simple manifest is enough for "Add to Home Screen"
     </script>

@@ -848,3 +848,33 @@ input[type="text"]:focus {
     margin-top: 2px;
     text-decoration: line-through;
 }
+
+.wa-ocr-btn {
+    display: block;
+    width: 100%;
+    margin-bottom: 10px;
+    padding: 12px;
+    border: 2px solid #3b82f6;
+    border-radius: var(--radius-sm);
+    background: #eff6ff;
+    color: #1d4ed8;
+    font-weight: 800;
+    font-size: 0.95rem;
+    cursor: pointer;
+}
+
+.wa-ocr-btn:disabled {
+    opacity: 0.5;
+    pointer-events: none;
+}
+
+.wa-ocr-status {
+    font-size: 0.85rem;
+    font-weight: 700;
+    color: #1d4ed8;
+    margin-bottom: 10px;
+}
+
+.wa-ocr-status.error {
+    color: #b91c1c;
+}
