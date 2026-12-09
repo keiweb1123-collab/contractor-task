@@ -758,3 +758,93 @@ input[type="text"]:focus {
         padding-bottom: 80px;
     }
 }
+
+/* WhatsApp import */
+.wa-import-btn {
+    display: block;
+    width: 100%;
+    margin-bottom: 16px;
+    padding: 14px;
+    border: 2px dashed #25D366;
+    border-radius: var(--radius-md);
+    background: #f0fdf4;
+    color: #15803d;
+    font-weight: 800;
+    font-size: 1rem;
+    cursor: pointer;
+}
+
+.wa-import-box {
+    background: #fff;
+}
+
+.wa-import-text {
+    width: 100%;
+    min-height: 140px;
+    padding: 12px;
+    border: 2px solid #e5e7eb;
+    border-radius: var(--radius-sm);
+    font-size: 16px;
+    font-family: inherit;
+    resize: vertical;
+}
+
+.wa-preview-unit {
+    margin-bottom: 12px;
+}
+
+.wa-preview-unit h4 {
+    font-weight: 800;
+    margin-bottom: 4px;
+}
+
+.wa-preview-task {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    padding: 4px 0;
+    font-size: 0.9rem;
+    color: #374151;
+}
+
+.wa-preview-task input[type="checkbox"] {
+    margin-top: 8px;
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+}
+
+.wa-preview-task.dup {
+    color: #9ca3af;
+    text-decoration: line-through;
+}
+
+.wa-warn {
+    background: #fef3c7;
+    color: #92400e;
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 0.8rem;
+    margin-bottom: 10px;
+}
+
+.wa-edit {
+    display: block;
+    width: 100%;
+    height: auto;
+    resize: none;
+    overflow: hidden;
+    font-family: inherit;
+    line-height: 1.35;
+    padding: 6px 8px !important;
+    font-size: 16px !important;
+    border: 1px solid #d1d5db !important;
+    border-radius: 6px !important;
+}
+
+.wa-orig {
+    font-size: 0.72rem;
+    color: #6b7280;
+    margin-top: 2px;
+    text-decoration: line-through;
+}

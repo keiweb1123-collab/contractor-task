@@ -2753,3 +2753,235 @@ async function saveAllPhotos(photoData) {
 }
 
 
+
+// =============================================================
+// WHATSAPP IMPORT — paste a contractor's message, parse "Unit N" headings and
+// numbered task lines, preview, then add the tasks to each unit.
+// =============================================================
+let _waParsed = null; // [{ unit, tasks: [{ text, dup }] }]
+
+function openWaImport() {
+    document.getElementById("wa-import-text").value = "";
+    document.getElementById("wa-import-preview").innerHTML = "";
+    document.getElementById("wa-import-add").classList.add("hidden");
+    _waParsed = null;
+    document.getElementById("wa-import-modal").classList.remove("hidden");
+}
+
+function closeWaImport() {
+    document.getElementById("wa-import-modal").classList.add("hidden");
+    _waParsed = null;
+}
+
+// "8" / "12a" → "Unit8" / "Unit12A" if it is a known unit, else null.
+function _waUnitName(token) {
+    const m = String(token).trim().match(/^(\d+)\s*([a-z]?)$/i);
+    if (!m) return null;
+    const name = "Unit" + m[1] + m[2].toUpperCase();
+    return units.includes(name) ? name : null;
+}
+
+// Pure parser (no side effects) so it can be tested on its own.
+function parseWaReport(text) {
+    const order = [];              // unit names in first-seen order
+    const byUnit = new Map();      // unit → [task text]
+    const warnings = [];
+    let current = null;            // array of unit names the following tasks belong to
+    let orphanLines = 0;
+
+    for (const raw of String(text || "").split(/\r?\n/)) {
+        const line = raw.replace(/\s+/g, " ").trim();
+        if (!line) continue;
+
+        // Heading: "Unit 8", "Unit 8:", "Units 14 & 15", "Unit 14-15", "Unit 3A".
+        const h = line.match(/^units?\.?\s*(.+?)\s*[:.]?$/i);
+        if (h) {
+            const tokens = h[1].split(/\s*(?:&|,|\/|-|~|\band\b)\s*/i).filter(Boolean);
+            if (tokens.length && tokens.every(t => /^\d+\s*[a-z]?$/i.test(t))) {
+                current = [];
+                for (const t of tokens) {
+                    const name = _waUnitName(t);
+                    if (name) current.push(name);
+                    else warnings.push(`Unknown unit "Unit ${t}" — its tasks were skipped.`);
+                }
+                for (const name of current) {
+                    if (!byUnit.has(name)) { byUnit.set(name, []); order.push(name); }
+                }
+                continue;
+            }
+        }
+
+        // Task line: strip "1." / "1)" / "-" / "•" bullets.
+        const task = line.replace(/^(?:\d+\s*[.)]|[-•*・])\s*/, "").trim();
+        if (!task) continue;
+        if (!current) { orphanLines++; continue; }
+        for (const name of current) byUnit.get(name).push(task);
+    }
+
+    if (orphanLines) warnings.push(`${orphanLines} line(s) before the first "Unit" heading were ignored.`);
+    return { units: order.map(u => ({ unit: u, tasks: byUnit.get(u) })), warnings };
+}
+
+// Spelling fixes + common Indonesian construction terms → English.
+// [pattern, replacement]. Applied in order, case-insensitive, whole words; multi-
+// word phrases come before the single words they contain. Extend freely.
+const WA_CORRECTIONS = [
+    // --- Indonesian phrases ---
+    [/\bkamar mandi\b/gi, "bathroom"],
+    [/\blantai dasar\b/gi, "ground floor"],
+    [/\blantai\s*1\b/gi, "1st floor"],
+    [/\blantai\s*2\b/gi, "2nd floor"],
+    [/\blantai\s*3\b/gi, "3rd floor"],
+    [/\bpemasangan\b/gi, "installation of"],
+    [/\bpengecatan\b/gi, "painting"],
+    [/\bpengecoran\b/gi, "casting concrete"],
+    [/\bpembesian\b/gi, "rebar installation"],
+    [/\bpembersihan\b/gi, "cleaning"],
+    [/\bperbaikan\b/gi, "repair"],
+    [/\bplesteran\b|\bplester\b/gi, "plastering"],
+    [/\bacian\b/gi, "skim coat"],
+    [/\bplafon(d)?\b/gi, "ceiling"],
+    [/\bdinding\b/gi, "wall"],
+    [/\blantai\b/gi, "floor"],
+    [/\bkeramik\b/gi, "ceramic"],
+    [/\bbekisting\b/gi, "formwork"],
+    [/\bgalian\b/gi, "excavation"],
+    [/\bkusen\b/gi, "frame"],
+    [/\bpintu\b/gi, "door"],
+    [/\bjendela\b/gi, "window"],
+    [/\btangga\b/gi, "stair"],
+    [/\batap\b/gi, "roof"],
+    [/\blistrik\b/gi, "electrical"],
+    [/\bkabel\b/gi, "cable"],
+    [/\blampu\b/gi, "light"],
+    [/\bsaklar\b/gi, "switch"],
+    [/\bpipa\b/gi, "pipe"],
+    [/\bpartisi\b/gi, "partition"],
+    [/\bfasad(e)?\b/gi, "facade"],
+    [/\buntuk\b/gi, "for"],
+    [/\bdan\b/gi, "and"],
+    // --- Spelling / wording ---
+    [/\bskim[\s-]?coating\b/gi, "skim coat"],
+    [/\b(?:ci+l+ing|cel+ing|cie+ling|ceil+ling|ceilling)\b/gi, "ceiling"],
+    [/\bdraying\b/gi, "drying"],
+    [/\bgroun?t(h)?ing\b/gi, "grouting"],
+    [/\bplest(e)?ring\b|\bplastring\b/gi, "plastering"],
+    [/\binstal+ation\b|\binstal+asi\b/gi, "installation"],
+    [/\bseramic\b|\bceramik\b/gi, "ceramic"],
+    [/\bwaterpro+f+ing\b/gi, "waterproofing"],
+    [/\bscaf+olding\b/gi, "scaffolding"],
+    [/\bpai?ting\b/gi, "painting"],
+    [/\bsanitari\b/gi, "sanitary"],
+];
+
+// Normalise floor references to the app's codes: GF / 1F / 2F / 3F / RF.
+//   "the 1st and ground floor" → "1F and GF", "3rd, 2nd and 1st floor" → "3F, 2F and 1F",
+//   "(GF and 1st)" → "(GF and 1F)", "Lt 2" → "2F", "roof floor" → "RF".
+const _FLOOR_TOKEN = "(?:ground|first|second|third|\\d+(?:st|nd|rd|th))";
+function _floorCode(tok) {
+    const t = tok.toLowerCase();
+    if (t === "ground") return "GF";
+    const word = { first: 1, second: 2, third: 3 }[t];
+    if (word) return word + "F";
+    return parseInt(t, 10) + "F";
+}
+function normalizeFloors(s) {
+    // 1) A list of floors ending in "floor(s)" → codes, dropping the word "floor".
+    const listRe = new RegExp(
+        `\\b${_FLOOR_TOKEN}(?:\\s*(?:,|&|\\/|\\band\\b)\\s*${_FLOOR_TOKEN})*\\s+floors?\\b`, "gi");
+    s = s.replace(listRe, m => m.replace(/\s+floors?$/i, "")
+        .replace(new RegExp(`\\b${_FLOOR_TOKEN}\\b`, "gi"), _floorCode));
+    // 2) Roof floor, Indonesian "Lt 2", and leftover ordinals ("GF and 1st").
+    s = s.replace(/\broof\s*(?:top\s*)?floors?\b/gi, "RF");
+    s = s.replace(/\blt\.?\s*(\d+)\b/gi, (_, n) => parseInt(n, 10) + "F");
+    s = s.replace(/\b(\d+)(?:st|nd|rd|th)\b/gi, (_, n) => parseInt(n, 10) + "F");
+    // 3) "on the 2F" → "on 2F".
+    s = s.replace(/\bthe\s+(?=(?:GF|RF|\d+F)\b)/gi, "");
+    return s;
+}
+
+// Returns the corrected task text. Keeps a capitalised word capitalised and
+// starts the task with a capital letter; drops a single trailing period.
+function correctWaText(text) {
+    let s = String(text);
+    for (const [re, rep] of WA_CORRECTIONS) {
+        s = s.replace(re, m => (m[0] === m[0].toUpperCase() && m[0] !== m[0].toLowerCase())
+            ? rep[0].toUpperCase() + rep.slice(1) : rep);
+    }
+    s = normalizeFloors(s);
+    s = s.replace(/\s+/g, " ").trim().replace(/(?<!\.)\.$/, "");
+    if (s) s = s[0].toUpperCase() + s.slice(1);
+    return s;
+}
+
+function readWaImport() {
+    const { units: parsed, warnings } = parseWaReport(document.getElementById("wa-import-text").value);
+    const norm = s => s.toLowerCase().replace(/\s+/g, " ").trim();
+    _waParsed = parsed.map(({ unit, tasks }) => {
+        const contractor = getContractor(unit);
+        const existing = new Set(((currentReport[contractor] && currentReport[contractor][unit]
+            && currentReport[contractor][unit].tasks) || []).map(t => norm((t && t.text) || "")));
+        const seen = new Set();
+        return {
+            unit,
+            tasks: tasks.map(original => {
+                const text = correctWaText(original);
+                const dup = existing.has(norm(text)) || existing.has(norm(original)) || seen.has(norm(text));
+                seen.add(norm(text));
+                return { text, original, dup };
+            })
+        };
+    });
+
+    const preview = document.getElementById("wa-import-preview");
+    let html = warnings.map(w => `<div class="wa-warn">${escapeHtml(w)}</div>`).join("");
+    let addable = 0;
+    _waParsed.forEach((u, ui) => {
+        html += `<div class="wa-preview-unit"><h4>${escapeHtml(u.unit)} <span style="color:#6b7280; font-weight:600; font-size:0.8rem;">(${escapeHtml(getContractor(u.unit))})</span></h4>`;
+        u.tasks.forEach((t, ti) => {
+            if (!t.dup) addable++;
+            const changed = norm(t.text) !== norm(t.original);
+            html += `<div class="wa-preview-task${t.dup ? " dup" : ""}">
+                <input type="checkbox" data-u="${ui}" data-t="${ti}" ${t.dup ? "disabled" : "checked"} aria-label="Include task">
+                <div style="flex:1; min-width:0;">
+                    ${t.dup
+                        ? `<span>${escapeHtml(t.text)} (already added)</span>`
+                        : `<textarea class="wa-edit" rows="1" data-u="${ui}" data-t="${ti}" aria-label="Task text">${escapeHtml(t.text)}</textarea>`}
+                    ${changed && !t.dup ? `<div class="wa-orig">was: ${escapeHtml(t.original)}</div>` : ""}
+                </div></div>`;
+        });
+        html += `</div>`;
+    });
+    if (!_waParsed.length) html += `<div class="wa-warn">No "Unit" headings found. Each block should start with a line like "Unit 8".</div>`;
+    preview.innerHTML = html;
+    // Grow each task box to fit its text (wraps long tasks instead of cutting them off).
+    const fit = el => { el.style.height = "auto"; el.style.height = el.scrollHeight + "px"; };
+    preview.querySelectorAll("textarea.wa-edit").forEach(el => { fit(el); el.addEventListener("input", () => fit(el)); });
+
+    const addBtn = document.getElementById("wa-import-add");
+    addBtn.textContent = `Add ${addable} task${addable === 1 ? "" : "s"}`;
+    addBtn.classList.toggle("hidden", addable === 0);
+}
+
+async function applyWaImport() {
+    if (!_waParsed) return;
+    const boxes = document.querySelectorAll("#wa-import-preview input[type=checkbox]");
+    let added = 0;
+    boxes.forEach(box => {
+        if (!box.checked || box.disabled) return;
+        const u = _waParsed[+box.dataset.u];
+        const edit = document.querySelector(`#wa-import-preview .wa-edit[data-u="${box.dataset.u}"][data-t="${box.dataset.t}"]`);
+        const text = ((edit ? edit.value : u.tasks[+box.dataset.t].text) || "").replace(/\s+/g, " ").trim();
+        if (!text) return;
+        const contractor = getContractor(u.unit);
+        if (contractor === "Unassigned") return;
+        if (!currentReport[contractor]) currentReport[contractor] = {};
+        if (!currentReport[contractor][u.unit]) currentReport[contractor][u.unit] = { tasks: [], photos: [] };
+        currentReport[contractor][u.unit].tasks.push({ text });
+        added++;
+    });
+    await saveLocalData();
+    closeWaImport();
+    renderAllReports();
+    alert(`${added} task(s) added.`);
+}

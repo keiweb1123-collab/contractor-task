@@ -14,7 +14,7 @@
     <!-- PWA Manifest -->
     <link rel="manifest" href="manifest.json">
 
-    <link rel="stylesheet" href="style.css?v=5">
+    <link rel="stylesheet" href="style.css?v=9">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap"
         rel="stylesheet">
     <style>
@@ -83,11 +83,14 @@
         <header>
             <h1>CONSTRUCTION LOG</h1>
             <p>One-Tap Daily Reporting</p>
-            <div style="color:#6b7280; font-size:0.7rem; margin-top:4px;">app v87</div>
+            <div style="color:#6b7280; font-size:0.7rem; margin-top:4px;">app v91</div>
         </header>
 
         <!-- Diagnostic block: populated by renderShareDiag() when a share fails. Includes a copy button. -->
         <div id="share-diag" style="text-align:center; color:#dc2626; font-size:0.7rem; padding:0 8px 12px; word-break:break-all;"></div>
+
+        <!-- Import tasks from a contractor's WhatsApp message -->
+        <button type="button" class="wa-import-btn" onclick="openWaImport()">📋 Paste from WA</button>
 
         <!-- Unit Selection Grid -->
         <div id="unit-grid" class="grid-container">
@@ -354,6 +357,22 @@
 
         </div>
 
+        <!-- WhatsApp Import Modal -->
+        <div id="wa-import-modal" class="modal hidden">
+            <div class="modal-content wa-import-box">
+                <h3 style="font-weight:900; margin-bottom:6px; color:black;">Paste from WhatsApp</h3>
+                <p class="modal-subtitle">Paste the contractor's message, then tap Read.</p>
+                <textarea id="wa-import-text" class="wa-import-text"
+                    placeholder="Unit 8&#10;1. Painting wall&#10;2. Cleaning area&#10;&#10;Units 14 &amp; 15&#10;1. Skim coating"></textarea>
+                <button type="button" class="btn-secondary" style="margin:10px 0;" onclick="readWaImport()">Read</button>
+                <div id="wa-import-preview"></div>
+                <div class="modal-actions">
+                    <button type="button" id="wa-import-add" class="btn-primary hidden" onclick="applyWaImport()">Add tasks</button>
+                    <button type="button" class="btn-secondary" onclick="closeWaImport()">Cancel</button>
+                </div>
+            </div>
+        </div>
+
         <!-- Task Option Modal -->
         <div id="option-modal" class="modal hidden">
             <div class="modal-content popup-box">
@@ -374,7 +393,7 @@
     </div>
 
     <!-- PWA Install Prompt Logic could go here -->
-    <script src="app.js?v=87"></script>
+    <script src="app.js?v=91"></script>
     <script>
         // Register Service Worker if we wanted offline support, but for now simple manifest is enough for "Add to Home Screen"
     </script>
