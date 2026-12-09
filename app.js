@@ -2917,6 +2917,19 @@ function normalizeFloors(s) {
     s = s.replace(/\b(\d+)(?:st|nd|rd|th)\b/gi, (_, n) => parseInt(n, 10) + "F");
     // 3) "on the 2F" → "on 2F".
     s = s.replace(/\bthe\s+(?=(?:GF|RF|\d+F)\b)/gi, "");
+    // 4) Lists of floors in low→high order: "3F, 2F and 1F" → "1F, 2F and 3F".
+    //    (A range like "3F to 2F" is not a list and is left alone.)
+    const rank = c => c === "GF" ? 0 : c === "RF" ? 99 : parseInt(c, 10);
+    s = s.replace(/\b(?:GF|RF|\d+F)(?:\s*(?:,|&|\band\b)\s*(?:GF|RF|\d+F)\b)+/g, m => {
+        const codes = [...new Set(m.match(/\b(?:GF|RF|\d+F)\b/g))].sort((a, b) => rank(a) - rank(b));
+        return _joinList(codes);
+    });
+    // 5) Parentheses holding ONLY floors become a plain phrase:
+    //    "Painting wall (GF and 1F)" → "Painting wall on GF and 1F".
+    //    Mixed content like "(2F and 3F/stair)" or "(3F to 2F)" is kept as-is.
+    s = s.replace(/\s*\(\s*((?:GF|RF|\d+F)(?:\s*(?:,|&|\band\b)\s*(?:GF|RF|\d+F))*)\s*\)/g, " on $1");
+    // 6) Same preposition as the app's own tasks: "in 1F" / "at GF" → "on 1F" / "on GF".
+    s = s.replace(/\b(?:in|at)\s+(?=(?:GF|RF|\d+F)\b)/gi, "on ");
     return s;
 }
 
