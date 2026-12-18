@@ -981,9 +981,8 @@ async function startCamera() {
     // the nav entry.
     if (cameraStream || cameraStarting) return;
     cameraStarting = true;
+    startOrientationTracking();   // must run inside the tap (iOS motion permission)
 
-    // Non-iOS: start orientation listener immediately (only if we need it, but screen.orientation handles most)
-    // Removed the global window listener for 'deviceorientation' to rely on system defaults.
 
 
     try {
@@ -1010,6 +1009,7 @@ async function startCamera() {
 
         checkFlashCapability();
         initCameraZoom();
+        updateCameraIconRotation();
 
         // Re-enumerate if we have no devices yet OR the cached list has no labels
         // (labels are often empty until camera permission is granted, which would
@@ -1288,6 +1288,78 @@ function bindCameraZoomListeners() {
     _camZoomListenersBound = true;
 }
 
+// =============================================================
+// CAMERA ORIENTATION — like a native camera app: if the phone is held sideways
+// but the screen does not rotate (auto-rotate off / portrait lock), detect the
+// holding angle from the motion sensor and rotate the saved photo upright.
+// Icons on the camera screen turn too, so the user sees what will be captured.
+// =============================================================
+let _deviceAngle = 0;           // how far the phone is turned, clockwise: 0/90/180/270
+let _motionListening = false;
+const _isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+// Turn a gravity reading (device x/y axes) into a snapped clockwise angle.
+// Android reports the reaction to gravity (upright phone: y ≈ +9.8); iOS
+// reports gravity itself (y ≈ -9.8), so iOS values are flipped first.
+function deviceAngleFromGravity(x, y, prevAngle) {
+    if (_isIOS) { x = -x; y = -y; }
+    if (Math.hypot(x, y) < 4) return prevAngle;          // lying flat: keep the last angle
+    const a = (Math.atan2(-x, y) * 180 / Math.PI + 360) % 360;
+    const snapped = (Math.round(a / 90) % 4) * 90;
+    const diff = Math.abs(a - snapped), dist = Math.min(diff, 360 - diff);
+    return dist <= 30 ? snapped : prevAngle;              // hysteresis near 45°
+}
+
+function _onDeviceMotion(e) {
+    const g = e.accelerationIncludingGravity;
+    if (!g || g.x == null || g.y == null) return;
+    const next = deviceAngleFromGravity(g.x, g.y, _deviceAngle);
+    if (next !== _deviceAngle) { _deviceAngle = next; updateCameraIconRotation(); }
+}
+
+function startOrientationTracking() {
+    if (_motionListening || typeof window.DeviceMotionEvent === "undefined") return;
+    const listen = () => { window.addEventListener("devicemotion", _onDeviceMotion); _motionListening = true; };
+    if (typeof DeviceMotionEvent.requestPermission === "function") {
+        DeviceMotionEvent.requestPermission().then(r => { if (r === "granted") listen(); }).catch(() => { });
+    } else {
+        listen();
+    }
+}
+
+// How far the screen content itself is rotated (0 when portrait / locked).
+function _screenAngle() {
+    const a = (screen.orientation && typeof screen.orientation.angle === "number")
+        ? screen.orientation.angle
+        : (typeof window.orientation === "number" ? window.orientation : 0);
+    return ((a % 360) + 360) % 360;
+}
+
+// Clockwise rotation to apply to the captured frame. 0 when the screen already
+// follows the phone (auto-rotate on) — the frame is then upright as-is.
+function captureRotation() {
+    return (_deviceAngle + _screenAngle()) % 360;
+}
+
+function updateCameraIconRotation() {
+    const r = captureRotation();
+    const turn = r === 270 ? 90 : -r;   // shortest way round for the icons
+    document.querySelectorAll("#camera-overlay button").forEach(b => {
+        b.style.transition = "transform 0.25s";
+        b.style.transform = `rotate(${turn}deg)`;
+    });
+    const badge = document.getElementById("camera-zoom-badge");
+    if (badge) { badge.style.transition = "transform 0.25s"; badge.style.transform = `translateX(-50%) rotate(${turn}deg)`; }
+}
+
+// If auto-rotate is on and the screen turns, the needed photo rotation changes too.
+if (screen.orientation && screen.orientation.addEventListener) {
+    screen.orientation.addEventListener("change", () => updateCameraIconRotation());
+} else {
+    window.addEventListener("orientationchange", () => updateCameraIconRotation());
+}
+
 function capturePhoto() {
     const video = document.getElementById("camera-stream");
     if (!cameraStream) return;
@@ -1305,7 +1377,7 @@ function capturePhoto() {
     }
     // Live camera frames get the subtle camera filter; everything else
     // (sizing, watermark, compression, saving) is shared with the file path.
-    renderAndSavePhoto(video, video.videoWidth, video.videoHeight, true, selectedUnit, floorText, cropRect);
+    renderAndSavePhoto(video, video.videoWidth, video.videoHeight, true, selectedUnit, floorText, cropRect, captureRotation());
     // Stop the stream synchronously so a rapid second shutter tap can't capture
     // another frame (and fire a second navBack) during the async popstate window.
     // closeCameraOverlay still routes through navBack to keep history in sync.
@@ -1321,7 +1393,7 @@ function capturePhoto() {
 // by the caller) so a photo is never mis-attributed if the user navigates away
 // or changes the floor chip while an async decode is still running.
 // Returns true on success, false if rendering/encoding failed.
-function renderAndSavePhoto(source, srcW, srcH, applyCameraFilter, targetUnit, floorText, cropRect) {
+function renderAndSavePhoto(source, srcW, srcH, applyCameraFilter, targetUnit, floorText, cropRect, rotateDeg) {
     const canvas = document.getElementById("camera-canvas");
     if (!srcW || !srcH) return false;
 
@@ -1337,25 +1409,29 @@ function renderAndSavePhoto(source, srcW, srcH, applyCameraFilter, targetUnit, f
     // for the relevant viewport), 1024 px is indistinguishable from 1280 px,
     // but the file is ~40 % smaller, which is what keeps many-photo shares
     // under the practical Web Share API payload limit on Android Chrome PWA.
-    const maxWidth = 1024;
-    let targetW = sw;
-    let targetH = sh;
+    // Optional clockwise rotation (camera held sideways while the screen stays
+    // portrait). 90/270 swap the output's width and height.
+    const rot = ((Math.round((rotateDeg || 0) / 90) * 90) % 360 + 360) % 360;
+    const swap = rot === 90 || rot === 270;
 
-    if (targetW > maxWidth) {
-        const scale = maxWidth / targetW;
-        targetW = maxWidth;
-        targetH = Math.round(targetH * scale);
-    }
+    const maxWidth = 1024;
+    // Scale so the FINAL (possibly rotated) image is at most maxWidth wide.
+    const outWsrc = swap ? sh : sw;
+    const scale = outWsrc > maxWidth ? maxWidth / outWsrc : 1;
+    const drawW = Math.round(sw * scale);   // size of the frame before rotation
+    const drawH = Math.round(sh * scale);
 
     try {
-        canvas.width = targetW;
-        canvas.height = targetH;
+        canvas.width = swap ? drawH : drawW;
+        canvas.height = swap ? drawW : drawH;
         const ctx = canvas.getContext("2d");
 
         ctx.save();
         if (applyCameraFilter) ctx.filter = "contrast(1.005) saturate(1.01) brightness(1.002)";
 
-        ctx.drawImage(source, sx, sy, sw, sh, 0, 0, targetW, targetH);
+        ctx.translate(canvas.width / 2, canvas.height / 2);
+        ctx.rotate(rot * Math.PI / 180);
+        ctx.drawImage(source, sx, sy, sw, sh, -drawW / 2, -drawH / 2, drawW, drawH);
 
         ctx.restore();
         ctx.filter = "none";
@@ -1456,10 +1532,13 @@ async function handlePhotoFiles(input) {
 }
 
 function addWatermark(ctx, canvas, unitText, floorText) {
-    const fontSize = canvas.width * 0.05;
+    // Size from the SHORT side so the box is the same size on portrait and
+    // landscape photos (using the width made it ~33% bigger on landscape ones).
+    const base = Math.min(canvas.width, canvas.height);
+    const fontSize = base * 0.05;
     ctx.font = `bold ${fontSize}px sans-serif`;
     const dateStr = new Date().toLocaleDateString('en-GB');
-    const margin = canvas.width * 0.03;
+    const margin = base * 0.03;
     const padding = fontSize * 0.4;
     const lineHeight = fontSize * 1.2;
 
