@@ -2869,8 +2869,20 @@ function closeWaImport() {
 function _waUnitName(token) {
     const m = String(token).trim().match(/^(\d+)\s*([a-z]?)$/i);
     if (!m) return null;
-    const name = "Unit" + m[1] + m[2].toUpperCase();
+    // parseInt drops leading zeros: "08" → Unit8, "012A" → Unit12A.
+    const name = "Unit" + parseInt(m[1], 10) + m[2].toUpperCase();
     return units.includes(name) ? name : null;
+}
+
+// Remove WhatsApp formatting marks: *bold*, _italic_, `mono` / ```mono```.
+// ~strikethrough~ means "cancelled", so that text is dropped entirely.
+// A "~" between digits (a range like "14~15") is kept.
+function stripWaMarkup(s) {
+    return String(s)
+        .replace(/`/g, "")
+        .replace(/\*/g, "")
+        .replace(/(^|[\s(])_(?=\S)([^_]*?\S)_(?=$|[\s).,:;!?])/g, "$1$2")
+        .replace(/(^|[\s(])~(?=\S)([^~]*?\S)~(?=$|[\s).,:;!?])/g, "$1");
 }
 
 // Pure parser (no side effects) so it can be tested on its own.
@@ -2882,11 +2894,13 @@ function parseWaReport(text) {
     let orphanLines = 0;
 
     for (const raw of String(text || "").split(/\r?\n/)) {
-        const line = raw.replace(/\s+/g, " ").trim();
+        const line = stripWaMarkup(raw).replace(/\s+/g, " ").trim();
         if (!line) continue;
 
-        // Heading: "Unit 8", "Unit 8:", "Units 14 & 15", "Unit 14-15", "Unit 3A".
-        const h = line.match(/^units?\.?\s*(.+?)\s*[:.]?$/i);
+        // Heading: "Unit 8", "Unit 8:", "*Unit 08*", "Units 14 & 15", "Unit 14-15",
+        // "Unit 3A" — emoji/symbols before it (e.g. "🏠 Unit 8") are ignored.
+        const headLine = line.replace(/^[^\p{L}\p{N}]+/u, "");
+        const h = headLine.match(/^units?\.?\s*(.+?)\s*[:.]?$/i);
         if (h) {
             const tokens = h[1].split(/\s*(?:&|,|\/|-|~|\band\b)\s*/i).filter(Boolean);
             if (tokens.length && tokens.every(t => /^\d+\s*[a-z]?$/i.test(t))) {
