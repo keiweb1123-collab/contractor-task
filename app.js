@@ -369,6 +369,7 @@ function closeInputUI() {
     if (cameraStream) { cameraStream.getTracks().forEach(t => t.stop()); cameraStream = null; }
     document.getElementById("camera-overlay").classList.add("hidden");
     releaseCameraOrientation();
+    leaveCameraFullscreen();
     // Reset camera session state so the next unit opens cleanly (rear lens, no
     // wide, flash off) and re-detects devices instead of reusing stale indices.
     cameraStarting = false;
@@ -1328,7 +1329,7 @@ function _onDeviceMotion(e) {
     if (next !== null && next !== _sensorAngle) {
         _sensorAngle = next;
         _deviceAngle = next;
-        applyCameraOrientation();
+        _onPhoneTurned();
     }
 }
 
@@ -1342,17 +1343,43 @@ function _isCameraOpen() {
 let _enteredFullscreen = false;
 let _orientationLocked = false;
 
-async function applyCameraOrientation() {
-    updateCameraIconRotation();
-    if (!_isCameraOpen() || !screen.orientation || !screen.orientation.lock) return;
-    const target = { 0: "portrait-primary", 90: "landscape-secondary", 270: "landscape-primary" }[_deviceAngle];
-    if (!target) return;                       // upside down: leave the screen alone
+// Preferred: lock("any"), which lets Android itself turn the screen with its own
+// sensor, ignoring the auto-rotate setting and needing no browser permission.
+// If the screen doesn't follow, explicit locks from devicemotion take over.
+let _letSystemTurn = false;
+
+async function _lockScreen(type) {
+    if (!_isCameraOpen() || !screen.orientation || !screen.orientation.lock) return false;
     try {
-        await screen.orientation.lock(target);
+        await screen.orientation.lock(type);
         _orientationLocked = true;
         if (!_isCameraOpen()) releaseCameraOrientation(); // closed while turning
-    } catch (e) { console.warn("orientation lock unavailable:", e && e.name); }
+        return true;
+    } catch (e) {
+        console.warn("orientation lock unavailable:", e && e.name);
+        return false;
+    } finally {
+        updateCameraIconRotation();
+    }
+}
+
+async function applyCameraOrientation() {
     updateCameraIconRotation();
+    const target = { 0: "portrait-primary", 90: "landscape-secondary", 270: "landscape-primary" }[_deviceAngle];
+    if (target) await _lockScreen(target);     // upside down: leave the screen alone
+}
+
+// The phone was turned (devicemotion). Give Android a moment to turn the screen
+// by itself; step in only if it didn't.
+function _onPhoneTurned() {
+    if (!_letSystemTurn) { applyCameraOrientation(); return; }
+    updateCameraIconRotation();
+    setTimeout(() => {
+        if (!_letSystemTurn || !_isCameraOpen()) return;
+        if ((_deviceAngle + _screenAngle()) % 360 === 0) return;
+        _letSystemTurn = false;
+        applyCameraOrientation();
+    }, 1000);
 }
 
 // Runs inside the "Camera" tap. An installed app may turn the screen directly;
@@ -1360,7 +1387,9 @@ async function applyCameraOrientation() {
 async function prepareCameraOrientation() {
     // Without a sensor, keep the orientation last chosen with the rotate button
     // so it needn't be pressed again for every photo.
-    if (_sensorAngle === null) _deviceAngle = _manualAngle !== null ? _manualAngle : (360 - _screenAngle()) % 360;
+    if (_manualAngle !== null) _deviceAngle = _manualAngle;
+    else if (_sensorAngle === null) _deviceAngle = (360 - _screenAngle()) % 360;
+    else _deviceAngle = _sensorAngle;
     if (!screen.orientation || !screen.orientation.lock) return;
     try {
         await screen.orientation.lock(screen.orientation.type);
@@ -1378,28 +1407,47 @@ async function prepareCameraOrientation() {
 function releaseCameraOrientation() {
     if (_orientationLocked) { try { screen.orientation.unlock(); } catch (_) { } }
     _orientationLocked = false;
+    _letSystemTurn = false;
+}
+
+// Fullscreen is kept between photos and left only when the unit is closed:
+// Chrome shows its "swipe to exit full screen" notice every time it is entered.
+function leaveCameraFullscreen() {
     if (_enteredFullscreen && document.fullscreenElement) document.exitFullscreen().catch(() => { });
     _enteredFullscreen = false;
 }
 
-// On opening: follow the phone only if it is held differently from the screen,
-// so auto-rotate keeps working normally when nothing needs to change.
-function applyIfTurned() {
+// In fullscreen, Android's back gesture only leaves fullscreen. Close the camera
+// too, so one swipe does what the user expects.
+document.addEventListener("fullscreenchange", () => {
+    if (document.fullscreenElement || !_enteredFullscreen) return;
+    _enteredFullscreen = false;
+    if (_isCameraOpen()) closeCameraOverlay();
+});
+
+// On opening: reuse a manual landscape choice, otherwise let Android turn the screen.
+async function applyIfTurned() {
     if (!_isCameraOpen()) { releaseCameraOrientation(); return; }
-    // No reading shortly after opening = the browser blocks the motion sensor.
     const hint = document.getElementById("camera-rotate-hint");
     hint.classList.add("hidden");
-    setTimeout(() => {
-        if (_isCameraOpen() && _sensorAngle === null && _manualAngle === null && !_motionSeen) hint.classList.remove("hidden");
-    }, 2000);
+    _letSystemTurn = false;
+    if (_manualAngle !== null) { await applyCameraOrientation(); return; }
+    _letSystemTurn = await _lockScreen("any");
+    if (_letSystemTurn) return;
     if (captureRotation() !== 0) applyCameraOrientation();
-    else updateCameraIconRotation();
+    // Neither the screen nor the motion sensor can be used: point to the button.
+    setTimeout(() => {
+        if (_isCameraOpen() && !_orientationLocked && !_motionSeen && _manualAngle === null) hint.classList.remove("hidden");
+    }, 2000);
 }
 
-// Manual rotate button — for phones/browsers that block the motion sensor.
+// Manual rotate button. Landscape is kept for the next photos; going back to
+// portrait returns to automatic turning the next time the camera opens.
 function toggleCameraOrientation() {
-    _deviceAngle = (_deviceAngle === 90 || _deviceAngle === 270) ? 0 : 270;
-    _manualAngle = _deviceAngle;
+    const sideways = _orientationLocked ? _screenAngle() % 180 !== 0 : _deviceAngle % 180 !== 0;
+    _letSystemTurn = false;
+    _deviceAngle = sideways ? 0 : 270;
+    _manualAngle = sideways ? null : 270;
     document.getElementById("camera-rotate-hint").classList.add("hidden");
     applyCameraOrientation();
 }
@@ -1425,6 +1473,10 @@ function _screenAngle() {
 // Clockwise rotation to apply to the captured frame. 0 when the screen already
 // follows the phone (auto-rotate on) — the frame is then upright as-is.
 function captureRotation() {
+    // We control the screen, so the camera frame already matches it.
+    if (_orientationLocked) return 0;
+    // Nothing tells us how the phone is held: trust the frame as it is.
+    if (_sensorAngle === null && _manualAngle === null) return 0;
     return (_deviceAngle + _screenAngle()) % 360;
 }
 
