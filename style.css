@@ -878,3 +878,29 @@ input[type="text"]:focus {
 .wa-ocr-status.error {
     color: #b91c1c;
 }
+
+/* Camera held sideways: shutter column on the right, like a native camera */
+@media (orientation: landscape) {
+    .camera-controls-bottom {
+        top: 0;
+        left: auto;
+        right: 0;
+        width: calc(112px + env(safe-area-inset-right));
+        height: 100%;
+        padding: 16px;
+        padding-right: calc(16px + env(safe-area-inset-right));
+        grid-template-columns: 1fr;
+        grid-template-rows: 1fr auto 1fr;
+        background: linear-gradient(to left, rgba(0, 0, 0, 0.7), transparent);
+    }
+
+    .camera-controls-bottom .btn-shutter {
+        grid-column: 1;
+        grid-row: 2;
+    }
+
+    #btn-flash-toggle,
+    #btn-rotate {
+        right: calc(120px + env(safe-area-inset-right)) !important;
+    }
+}

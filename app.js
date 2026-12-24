@@ -368,6 +368,7 @@ function closeInputUI() {
     // layer was still on top, popstate already popped it first.
     if (cameraStream) { cameraStream.getTracks().forEach(t => t.stop()); cameraStream = null; }
     document.getElementById("camera-overlay").classList.add("hidden");
+    releaseCameraOrientation();
     // Reset camera session state so the next unit opens cleanly (rear lens, no
     // wide, flash off) and re-detects devices instead of reusing stale indices.
     cameraStarting = false;
@@ -982,6 +983,7 @@ async function startCamera() {
     if (cameraStream || cameraStarting) return;
     cameraStarting = true;
     startOrientationTracking();   // must run inside the tap (iOS motion permission)
+    const orientationReady = prepareCameraOrientation();   // also needs the tap
 
 
 
@@ -1009,7 +1011,7 @@ async function startCamera() {
 
         checkFlashCapability();
         initCameraZoom();
-        updateCameraIconRotation();
+        orientationReady.then(() => applyIfTurned());
 
         // Re-enumerate if we have no devices yet OR the cached list has no labels
         // (labels are often empty until camera permission is granted, which would
@@ -1040,6 +1042,7 @@ async function startCamera() {
     } catch (err) {
         console.error(err);
         alert("Camera Error: " + err.message);
+        orientationReady.then(() => { if (!_isCameraOpen()) releaseCameraOrientation(); });
     } finally {
         cameraStarting = false;
     }
@@ -1166,6 +1169,7 @@ function closeCameraOverlay() {
 function closeCameraUI() {
     if (cameraStream) { cameraStream.getTracks().forEach(t => t.stop()); cameraStream = null; }
     document.getElementById("camera-overlay").classList.add("hidden");
+    releaseCameraOrientation();
     // Clear any digital-zoom transform so the preview starts at 1× next time.
     const v = document.getElementById("camera-stream");
     if (v) v.style.transform = "";
@@ -1295,6 +1299,9 @@ function bindCameraZoomListeners() {
 // Icons on the camera screen turn too, so the user sees what will be captured.
 // =============================================================
 let _deviceAngle = 0;           // how far the phone is turned, clockwise: 0/90/180/270
+let _motionSeen = false;        // the sensor delivers real values (even when lying flat)
+let _sensorAngle = null;        // last angle from the motion sensor (null = no reading yet)
+let _manualAngle = null;        // last angle chosen with the rotate button
 let _motionListening = false;
 const _isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
     (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
@@ -1314,8 +1321,87 @@ function deviceAngleFromGravity(x, y, prevAngle) {
 function _onDeviceMotion(e) {
     const g = e.accelerationIncludingGravity;
     if (!g || g.x == null || g.y == null) return;
-    const next = deviceAngleFromGravity(g.x, g.y, _deviceAngle);
-    if (next !== _deviceAngle) { _deviceAngle = next; updateCameraIconRotation(); }
+    _motionSeen = true;
+    const next = deviceAngleFromGravity(g.x, g.y, _sensorAngle);
+    // Act only when the phone is actually turned, so a manual choice made with
+    // the rotate button isn't undone by the next (unchanged) sensor reading.
+    if (next !== null && next !== _sensorAngle) {
+        _sensorAngle = next;
+        _deviceAngle = next;
+        applyCameraOrientation();
+    }
+}
+
+function _isCameraOpen() {
+    return !document.getElementById("camera-overlay").classList.contains("hidden");
+}
+
+// Turn the SCREEN to match how the phone is held, even when the phone's own
+// auto-rotate is off. Works on Android; where it isn't supported (iOS) the
+// photo and icons are still rotated by captureRotation().
+let _enteredFullscreen = false;
+let _orientationLocked = false;
+
+async function applyCameraOrientation() {
+    updateCameraIconRotation();
+    if (!_isCameraOpen() || !screen.orientation || !screen.orientation.lock) return;
+    const target = { 0: "portrait-primary", 90: "landscape-secondary", 270: "landscape-primary" }[_deviceAngle];
+    if (!target) return;                       // upside down: leave the screen alone
+    try {
+        await screen.orientation.lock(target);
+        _orientationLocked = true;
+        if (!_isCameraOpen()) releaseCameraOrientation(); // closed while turning
+    } catch (e) { console.warn("orientation lock unavailable:", e && e.name); }
+    updateCameraIconRotation();
+}
+
+// Runs inside the "Camera" tap. An installed app may turn the screen directly;
+// a normal browser tab must be fullscreen first, which needs the tap.
+async function prepareCameraOrientation() {
+    // Without a sensor, keep the orientation last chosen with the rotate button
+    // so it needn't be pressed again for every photo.
+    if (_sensorAngle === null) _deviceAngle = _manualAngle !== null ? _manualAngle : (360 - _screenAngle()) % 360;
+    if (!screen.orientation || !screen.orientation.lock) return;
+    try {
+        await screen.orientation.lock(screen.orientation.type);
+        screen.orientation.unlock();
+    } catch (_) {
+        if (document.fullscreenElement || !document.documentElement.requestFullscreen) return;
+        try {
+            await document.documentElement.requestFullscreen();
+            _enteredFullscreen = true;
+        } catch (e) { console.warn("fullscreen unavailable:", e && e.name); }
+    }
+}
+
+// Camera closed: give the orientation back to the phone's own setting.
+function releaseCameraOrientation() {
+    if (_orientationLocked) { try { screen.orientation.unlock(); } catch (_) { } }
+    _orientationLocked = false;
+    if (_enteredFullscreen && document.fullscreenElement) document.exitFullscreen().catch(() => { });
+    _enteredFullscreen = false;
+}
+
+// On opening: follow the phone only if it is held differently from the screen,
+// so auto-rotate keeps working normally when nothing needs to change.
+function applyIfTurned() {
+    if (!_isCameraOpen()) { releaseCameraOrientation(); return; }
+    // No reading shortly after opening = the browser blocks the motion sensor.
+    const hint = document.getElementById("camera-rotate-hint");
+    hint.classList.add("hidden");
+    setTimeout(() => {
+        if (_isCameraOpen() && _sensorAngle === null && _manualAngle === null && !_motionSeen) hint.classList.remove("hidden");
+    }, 2000);
+    if (captureRotation() !== 0) applyCameraOrientation();
+    else updateCameraIconRotation();
+}
+
+// Manual rotate button — for phones/browsers that block the motion sensor.
+function toggleCameraOrientation() {
+    _deviceAngle = (_deviceAngle === 90 || _deviceAngle === 270) ? 0 : 270;
+    _manualAngle = _deviceAngle;
+    document.getElementById("camera-rotate-hint").classList.add("hidden");
+    applyCameraOrientation();
 }
 
 function startOrientationTracking() {

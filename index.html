@@ -14,7 +14,7 @@
     <!-- PWA Manifest -->
     <link rel="manifest" href="manifest.json">
 
-    <link rel="stylesheet" href="style.css?v=10">
+    <link rel="stylesheet" href="style.css?v=11">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap"
         rel="stylesheet">
     <style>
@@ -83,7 +83,7 @@
         <header>
             <h1>CONSTRUCTION LOG</h1>
             <p>One-Tap Daily Reporting</p>
-            <div style="color:#6b7280; font-size:0.7rem; margin-top:4px;">app v96</div>
+            <div style="color:#6b7280; font-size:0.7rem; margin-top:4px;">app v98</div>
         </header>
 
         <!-- Diagnostic block: populated by renderShareDiag() when a share fails. Includes a copy button. -->
@@ -175,6 +175,13 @@
                     <!-- Flash Toggle Button -->
                     <button id="btn-flash-toggle" onclick="toggleFlash()" type="button" title="Toggle Flash" aria-label="Toggle flash"
                         style="position:absolute; top:calc(16px + env(safe-area-inset-top)); right:calc(16px + env(safe-area-inset-right)); z-index:5010; background:rgba(0,0,0,0.5); color:white; border:none; border-radius:50%; width:44px; height:44px; font-size:20px; backdrop-filter:blur(5px); display:flex; align-items:center; justify-content:center;">⚡</button>
+
+                    <div id="camera-rotate-hint" class="hidden"
+                        style="position:absolute; top:calc(122px + env(safe-area-inset-top)); left:50%; transform:translateX(-50%); width:max-content; max-width:80%; z-index:5010; background:rgba(0,0,0,0.7); color:white; padding:8px 14px; border-radius:10px; font-size:14px; text-align:center;">Motion sensor is blocked. Tap ⤾ for landscape.</div>
+
+                    <!-- Manual portrait/landscape toggle -->
+                    <button id="btn-rotate" onclick="toggleCameraOrientation()" type="button" aria-label="Rotate camera screen"
+                        style="position:absolute; top:calc(70px + env(safe-area-inset-top)); right:calc(16px + env(safe-area-inset-right)); z-index:5010; background:rgba(0,0,0,0.5); color:white; border:none; border-radius:50%; width:44px; height:44px; font-size:22px; display:flex; align-items:center; justify-content:center;">⤾</button>
 
                     <!-- Camera Selection Dropdown -->
                     <div style="position:absolute; top:calc(70px + env(safe-area-inset-top)); left:calc(16px + env(safe-area-inset-left)); z-index:5010;">
@@ -396,7 +403,7 @@
     </div>
 
     <!-- PWA Install Prompt Logic could go here -->
-    <script src="app.js?v=96"></script>
+    <script src="app.js?v=98"></script>
     <script>
         // Register Service Worker if we wanted offline support, but for now simple manifest is enough for "Add to Home Screen"
     </script>
