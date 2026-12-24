@@ -34,7 +34,6 @@ let pendingOptions = new Set();
 let pendingTaskName = "";
 let pendingTaskCategory = "";
 let cameraDevices = [];
-let currentDeviceIndex = 0;
 let normalCameraIndex = -1;
 let wideCameraIndex = -1;
 let isWideActive = false;
@@ -369,7 +368,6 @@ function closeInputUI() {
     if (cameraStream) { cameraStream.getTracks().forEach(t => t.stop()); cameraStream = null; }
     document.getElementById("camera-overlay").classList.add("hidden");
     releaseCameraOrientation();
-    leaveCameraFullscreen();
     // Reset camera session state so the next unit opens cleanly (rear lens, no
     // wide, flash off) and re-detects devices instead of reusing stale indices.
     cameraStarting = false;
@@ -952,7 +950,7 @@ function checkFlashCapability() {
     // Always keep the flash button visible as requested, 
     // it will show an alert if not supported upon clicking.
     isFlashOn = false;
-    btnFlash.style.background = "rgba(0,0,0,0.5)";
+    btnFlash.style.background = "";
     btnFlash.innerHTML = "<div style='position:relative;'>⚡<div style='position:absolute; top:50%; left:50%; width:2px; height:24px; background:white; transform:translate(-50%, -50%) rotate(45deg);'></div></div>";
 }
 
@@ -966,7 +964,7 @@ async function toggleFlash() {
         });
         const btn = document.getElementById("btn-flash-toggle");
         if (btn) {
-            btn.style.background = isFlashOn ? "rgba(255,215,0,0.8)" : "rgba(0,0,0,0.5)";
+            btn.style.background = isFlashOn ? "rgba(255,215,0,0.8)" : "";
             btn.innerHTML = isFlashOn ? "⚡" : "<div style='position:relative;'>⚡<div style='position:absolute; top:50%; left:50%; width:2px; height:24px; background:white; transform:translate(-50%, -50%) rotate(45deg);'></div></div>";
         }
     } catch (err) {
@@ -984,9 +982,7 @@ async function startCamera() {
     if (cameraStream || cameraStarting) return;
     cameraStarting = true;
     startOrientationTracking();   // must run inside the tap (iOS motion permission)
-    const orientationReady = prepareCameraOrientation();   // also needs the tap
-
-
+    prepareCameraOrientation();
 
     try {
         let constraints = {
@@ -1012,7 +1008,7 @@ async function startCamera() {
 
         checkFlashCapability();
         initCameraZoom();
-        orientationReady.then(() => applyIfTurned());
+        applyIfTurned();
 
         // Re-enumerate if we have no devices yet OR the cached list has no labels
         // (labels are often empty until camera permission is granted, which would
@@ -1020,7 +1016,6 @@ async function startCamera() {
         if (cameraDevices.length === 0 || cameraDevices.every(d => !d.label)) {
             const devices = await navigator.mediaDevices.enumerateDevices();
             cameraDevices = devices.filter(d => d.kind === 'videoinput');
-            populateCameraSelect();
 
             const track = cameraStream.getVideoTracks()[0];
             const settings = track.getSettings();
@@ -1043,44 +1038,8 @@ async function startCamera() {
     } catch (err) {
         console.error(err);
         alert("Camera Error: " + err.message);
-        orientationReady.then(() => { if (!_isCameraOpen()) releaseCameraOrientation(); });
     } finally {
         cameraStarting = false;
-    }
-}
-
-function populateCameraSelect() {
-    const select = document.getElementById("camera-select");
-    if (!select) return;
-    select.innerHTML = "";
-    cameraDevices.forEach((device, index) => {
-        const option = document.createElement("option");
-        option.value = index;
-        option.text = device.label || `Camera ${index + 1}`;
-        select.appendChild(option);
-    });
-    select.value = currentDeviceIndex;
-}
-
-async function manualSelectCamera() {
-    const select = document.getElementById("camera-select");
-    const idx = parseInt(select.value);
-    if (isNaN(idx)) return;
-
-    if (cameraStream) { cameraStream.getTracks().forEach(t => t.stop()); cameraStream = null; }
-    currentDeviceIndex = idx;
-
-    try {
-        cameraStream = await navigator.mediaDevices.getUserMedia({
-            video: { deviceId: { exact: cameraDevices[currentDeviceIndex].deviceId }, aspectRatio: { ideal: 1.333 }, width: { ideal: 2560 }, height: { ideal: 1920 } },
-            audio: false
-        });
-        const video = document.getElementById("camera-stream");
-        video.srcObject = cameraStream;
-        checkFlashCapability();
-        initCameraZoom();
-    } catch (err) {
-        alert("Failed to switch: " + err.message);
     }
 }
 
@@ -1300,7 +1259,6 @@ function bindCameraZoomListeners() {
 // Icons on the camera screen turn too, so the user sees what will be captured.
 // =============================================================
 let _deviceAngle = 0;           // how far the phone is turned, clockwise: 0/90/180/270
-let _motionSeen = false;        // the sensor delivers real values (even when lying flat)
 let _sensorAngle = null;        // last angle from the motion sensor (null = no reading yet)
 let _manualAngle = null;        // last angle chosen with the rotate button
 let _motionListening = false;
@@ -1322,7 +1280,6 @@ function deviceAngleFromGravity(x, y, prevAngle) {
 function _onDeviceMotion(e) {
     const g = e.accelerationIncludingGravity;
     if (!g || g.x == null || g.y == null) return;
-    _motionSeen = true;
     const next = deviceAngleFromGravity(g.x, g.y, _sensorAngle);
     // Act only when the phone is actually turned, so a manual choice made with
     // the rotate button isn't undone by the next (unchanged) sensor reading.
@@ -1340,7 +1297,6 @@ function _isCameraOpen() {
 // Turn the SCREEN to match how the phone is held, even when the phone's own
 // auto-rotate is off. Works on Android; where it isn't supported (iOS) the
 // photo and icons are still rotated by captureRotation().
-let _enteredFullscreen = false;
 let _orientationLocked = false;
 
 // Preferred: lock("any"), which lets Android itself turn the screen with its own
@@ -1382,25 +1338,12 @@ function _onPhoneTurned() {
     }, 1000);
 }
 
-// Runs inside the "Camera" tap. An installed app may turn the screen directly;
-// a normal browser tab must be fullscreen first, which needs the tap.
-async function prepareCameraOrientation() {
-    // Without a sensor, keep the orientation last chosen with the rotate button
-    // so it needn't be pressed again for every photo.
+// Starting angle when the in-app camera opens. Fullscreen is deliberately not
+// used to unlock screen turning: Chrome shows a notice every time it is entered.
+function prepareCameraOrientation() {
     if (_manualAngle !== null) _deviceAngle = _manualAngle;
     else if (_sensorAngle === null) _deviceAngle = (360 - _screenAngle()) % 360;
     else _deviceAngle = _sensorAngle;
-    if (!screen.orientation || !screen.orientation.lock) return;
-    try {
-        await screen.orientation.lock(screen.orientation.type);
-        screen.orientation.unlock();
-    } catch (_) {
-        if (document.fullscreenElement || !document.documentElement.requestFullscreen) return;
-        try {
-            await document.documentElement.requestFullscreen();
-            _enteredFullscreen = true;
-        } catch (e) { console.warn("fullscreen unavailable:", e && e.name); }
-    }
 }
 
 // Camera closed: give the orientation back to the phone's own setting.
@@ -1410,35 +1353,14 @@ function releaseCameraOrientation() {
     _letSystemTurn = false;
 }
 
-// Fullscreen is kept between photos and left only when the unit is closed:
-// Chrome shows its "swipe to exit full screen" notice every time it is entered.
-function leaveCameraFullscreen() {
-    if (_enteredFullscreen && document.fullscreenElement) document.exitFullscreen().catch(() => { });
-    _enteredFullscreen = false;
-}
-
-// In fullscreen, Android's back gesture only leaves fullscreen. Close the camera
-// too, so one swipe does what the user expects.
-document.addEventListener("fullscreenchange", () => {
-    if (document.fullscreenElement || !_enteredFullscreen) return;
-    _enteredFullscreen = false;
-    if (_isCameraOpen()) closeCameraOverlay();
-});
-
 // On opening: reuse a manual landscape choice, otherwise let Android turn the screen.
 async function applyIfTurned() {
     if (!_isCameraOpen()) { releaseCameraOrientation(); return; }
-    const hint = document.getElementById("camera-rotate-hint");
-    hint.classList.add("hidden");
     _letSystemTurn = false;
     if (_manualAngle !== null) { await applyCameraOrientation(); return; }
     _letSystemTurn = await _lockScreen("any");
     if (_letSystemTurn) return;
     if (captureRotation() !== 0) applyCameraOrientation();
-    // Neither the screen nor the motion sensor can be used: point to the button.
-    setTimeout(() => {
-        if (_isCameraOpen() && !_orientationLocked && !_motionSeen && _manualAngle === null) hint.classList.remove("hidden");
-    }, 2000);
 }
 
 // Manual rotate button. Landscape is kept for the next photos; going back to
@@ -1448,7 +1370,6 @@ function toggleCameraOrientation() {
     _letSystemTurn = false;
     _deviceAngle = sideways ? 0 : 270;
     _manualAngle = sideways ? null : 270;
-    document.getElementById("camera-rotate-hint").classList.add("hidden");
     applyCameraOrientation();
 }
 
@@ -1487,6 +1408,9 @@ function updateCameraIconRotation() {
         b.style.transition = "transform 0.25s";
         b.style.transform = `rotate(${turn}deg)`;
     });
+    // Highlight the rotate button while photos will be landscape.
+    const rotateBtn = document.getElementById("btn-rotate");
+    if (rotateBtn) rotateBtn.classList.toggle("on", (r + _screenAngle()) % 180 !== 0);
     const badge = document.getElementById("camera-zoom-badge");
     if (badge) { badge.style.transition = "transform 0.25s"; badge.style.transform = `translateX(-50%) rotate(${turn}deg)`; }
 }
@@ -1501,6 +1425,9 @@ if (screen.orientation && screen.orientation.addEventListener) {
 function capturePhoto() {
     const video = document.getElementById("camera-stream");
     if (!cameraStream) return;
+    // No picture yet (just opened or switched): ignore the tap and stay open,
+    // instead of closing the camera without saving anything.
+    if (!video.videoWidth || video.readyState < 2) return;
     // Snapshot unit + floor synchronously at shutter time.
     const includeFloor = document.getElementById("watermark-floor-check").checked;
     const floorText = includeFloor && selectedPhotoFloor ? selectedPhotoFloor : "";
